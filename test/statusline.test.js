@@ -288,6 +288,11 @@ test('models shows each per-model window in key order, and skips one with no per
     run(data, ['--show', 'models', '--compact']),
     '7d Oauth Apps 5% ░░░░┃ → 23:30│7d Opus 41% ▓▓░┃░ → 3d│7d Sonnet 62% ▓▓▓┃░ → 3d',
   );
+  assert.equal(
+    run(data, ['--show', 'models-short']),
+    'Oa: 5% → 23:30 │ Op: 41% → 3d │ S: 62% → 3d',
+    'two names that start alike take a second letter',
+  );
 });
 
 test('models reads a model name with dots and hyphens, and skips a key with anything else', () => {
@@ -331,6 +336,17 @@ test('models shows the age of a figure fetched more than an hour ago, with no pa
   assert.equal(fetched([fable()], { ago: HOUR }), '7d Fable 41% ▓▓░┃░ → 3d');
   assert.equal(fetched([fable()], { ago: 3 * HOUR }), '7d Fable 41% ▓▓░░░ → 3d (3h ago)');
   assert.equal(fetched([fable()], { ago: 3 * HOUR, show: ['--show', 'models', '--no-reset', '--no-bars'] }), '7d Fable 41% (3h ago)');
+});
+
+test('models-short shows the first letter of the model and the figures with no bar, and leaves the other bars', () => {
+  const short = (list, options = {}, ...args) => fetched(list, { ...options, show: ['--show', 'models-short', ...args] });
+  const tonight = fable({ utilization: 97, resets_at: iso(NOW + 4 * HOUR) });
+  assert.equal(short([tonight]), 'F: 97% → 16:00');
+  assert.equal(short([tonight], {}, '--no-labels'), 'F: 97% → 16:00');
+  assert.equal(short([tonight], {}, '--no-reset'), 'F: 97%');
+  assert.equal(short([tonight], { ago: 3 * HOUR }), 'F: 97% → 16:00 (3h ago)');
+  assert.equal(short([fable({ display_name: 'Opus' }), fable({ display_name: 'Opus Max' })]), 'Opus: 41% → 3d │ Opus M: 41% → 3d');
+  assert.equal(fetched([tonight], { show: ['--show', '7d,models-short'] }), '7d 41% ▓▓░┃░ → 3d │ F: 97% → 16:00');
 });
 
 test('models drops a fetched window that has reset, and an entry it cannot read', () => {

@@ -25,7 +25,7 @@
 - **Pace, not only usage.** A marker on the 5-hour and weekly bars shows whether you will reach the limit before the window resets.
 - **No configuration file.** Setup asks which parts you want and writes switches into your settings. You can see each setting in the line's command.
 - **Everywhere you run Claude Code.** The lines work in the terminal, and Claude adds them to its replies in VS Code and the desktop app.
-- **Local only.** The lines read Claude Code's status line input, git and the session transcript on your machine. They make no network calls, with one exception: while a row shows the `models` part, Claude Code fetches your [per-model usage](https://github.com/jv-k/claude-gauge/blob/main/docs/reference.md#per-model-windows) from Anthropic in the background, with no model call. Setup's defaults show `models`. Take it out for no network use.
+- **Local only.** The lines read Claude Code's status line input, git and the session transcript on your machine. They make no network calls, with one exception: while a row shows the `models` or `models-short` part, Claude Code fetches your [per-model usage](https://github.com/jv-k/claude-gauge/blob/main/docs/reference.md#per-model-windows) from Anthropic in the background, with no model call. Setup's defaults show `models`. Take it out for no network use.
 - **One step from claude-hud.** Setup finds claude-hud, replaces it, and can put it back.
 
 ## How it looks

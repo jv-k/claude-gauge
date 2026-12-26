@@ -109,6 +109,7 @@ These parts show only when you name them in a `--show`. A part with nothing to r
 | `env` | What Claude Code loads into the session: `env 2 md 4 rules 3 mcp 2 hooks`, for CLAUDE.md files, rules, MCP servers and hooks. A kind with none stays out. See [Environment and plan](#environment-and-plan). | When anything is loaded. |
 | `plan` | Your claude.ai plan and the account you are signed in with: `Claude Max 20x (me@example.com)`. | When the config names them. |
 | `models` | Your weekly usage for each model with a weekly limit of its own, shown as `7d` shows the week, with the model's name: `7d Fable 41% ▓▓░┃░ → 3d`. Several models show as several segments. Claude Code fetches the figures in the background, at most every five minutes, and this is the one part that uses the network. A figure more than an hour old shows its age: `7d Fable 41% ▓▓░░░ → 3d (3h ago)`. `--no-labels` drops `7d` and keeps the name. See [Per-model windows](#per-model-windows). | When your plan has a per-model weekly window, from the first render after Claude Code fetches it. |
+| `models-short` | `models` in short: the first letter of each model and its figures, with no bar, such as `F: 97% → 16:00`. Two models that start alike take more letters, such as `Op` and `Oa`. A figure more than an hour old shows its age, as in `models`. | As `models`. |
 | `limit` | A notice naming each window at 100%, with its reset: `limit reached: 5h → 14:10`, or `limit reached: 7d → 3d, 7d Opus → 3d` for more than one. It covers `5h`, `7d`, each per-model window and the spend limit. The 5-hour reset shows as a time, and the others as days, or as a time on the day of the reset. `--no-reset` drops the resets, and the window names stay with `--no-labels`. In deep red. | While a window is at 100%. |
 | `ram` | The system's memory in use, as a percentage, a bar and the amount in gigabytes: `ram 66% ▓▓▓░░ 10.5G`. It takes the usage colours. See [Memory, text and command](#memory-text-and-command). | Always. |
 | `text` | Fixed text that you give with `--text`, such as a label for the machine: `work laptop`. | With `--text`. |
@@ -120,7 +121,7 @@ These parts show only when you name them in a `--show`. A part with nothing to r
 
 #### Per-model windows
 
-Some plans have a weekly limit for one model, such as Fable, beside the weekly limit for all models. Claude Code shows it in `/usage`, but does not send it to a status line. So while a row shows `models`, claude-gauge gets it from Claude Code:
+Some plans have a weekly limit for one model, such as Fable, beside the weekly limit for all models. Claude Code shows it in `/usage`, but does not send it to a status line. So while a row shows `models` or `models-short`, claude-gauge gets it from Claude Code:
 
 - A render starts `claude` in the background, at most every five minutes for all your sessions together, and asks it for your plan's usage. The render does not wait for the answer, so a new figure shows from the next render after it arrives, usually about two seconds later.
 - Claude Code makes the network request to Anthropic, with its own sign-in. claude-gauge never reads your sign-in token. The request calls no model, so it uses none of your limits. Each one runs Claude Code for about two seconds, with about 200 MB of memory.
@@ -128,7 +129,7 @@ Some plans have a weekly limit for one model, such as Fable, beside the weekly l
 - When a request fails, the last figure stays until its window resets. A figure more than an hour old shows its age, and no pace marker, because the usage it projects would be too low.
 - An account with no per-model window is asked again after an hour. A session with no claude.ai subscription, such as one on an API key, never asks, and does not show the saved figures.
 
-`limit` also watches the saved figures, at any age. It starts no request, so show `models` too to keep them up to date. Setup's defaults show `models`. To stop the requests, take it out of every `--show`.
+`limit` also watches the saved figures, at any age. It starts no request, so show `models` or `models-short` too to keep them up to date. Setup's defaults show `models`. To stop the requests, take both out of every `--show`.
 
 The request is `get_usage`, which Claude Code marks as experimental, so a Claude Code update can change it. Then `models` shows the last figure with its age, and nothing once that window resets.
 
@@ -403,7 +404,7 @@ Each hook takes its line's usual switches, such as `--show` and `--segments`, an
 - `ctx`, `model` and `effort` come from the session's last response. `duration` counts from the first entry in the transcript.
 - `time`, `dir`, `repo`, `branch` and `worktree` come from the clock and from git, as in the terminal.
 - `env` and `plan` come from the files on disk, and the provider after `model` from the environment, as in the terminal.
-- `5h`, `7d`, `models` and `limit` come from the last time the status line ran in a terminal, in any session. Claude Code sends usage figures only to a status line, so each terminal render saves them in `~/.claude/claude-gauge/.state/usage.json`. The figures are as recent as that render. The [per-model windows](#per-model-windows) come from Claude Code only while a terminal status line shows `models`, because `--latest` never fetches them itself. Until a terminal render saves them, and after a window resets, `5h` and `7d` show `~`, and `models` and `limit` leave that window out.
+- `5h`, `7d`, `models` and `limit` come from the last time the status line ran in a terminal, in any session. Claude Code sends usage figures only to a status line, so each terminal render saves them in `~/.claude/claude-gauge/.state/usage.json`. The figures are as recent as that render. The [per-model windows](#per-model-windows) come from Claude Code only while a terminal status line shows `models` or `models-short`, because `--latest` never fetches them itself. Until a terminal render saves them, and after a window resets, `5h` and `7d` show `~`, and `models` and `limit` leave that window out.
 - `today` and `week` come from the cost ledger that terminal renders keep. The figures are as recent as the last terminal render of each session.
 - The other parts, such as `cost`, `lines`, `pr` and `cache`, have nothing to report, and stay out of their row.
 
@@ -659,7 +660,7 @@ Setup does not read claude-hud's `config.json`. claude-gauge has no configuratio
 | `display.showContextBar`, `display.contextValue` | `ctx`, which shows the percentage, a bar and the token count. `--no-bars` drops every bar. |
 | `display.showUsage`, `display.usageBarEnabled` | `5h` and `7d`. `--no-bars` drops the bars. |
 | `display.usagePace` | The pace marker `┃` on the `5h` and `7d` bars, on by default. `--no-pace` drops it. |
-| `display.showModelScopedUsage` | `models`, and `limit` for a window at 100%. |
+| `display.showModelScopedUsage` | `models` or `models-short`, and `limit` for a window at 100%. |
 | `display.timeFormat` | `5h` always shows its reset as a time, and `7d` as days, after `→`. `--no-reset` drops the resets. |
 | `display.hourCycle` | `--12h` for the 12-hour clock. The default is 24-hour. |
 | `gitStatus.enabled`, `gitStatus.showDirty`, `gitStatus.showAheadBehind` | `branch`, which always shows `*` for changes and `↑n ↓n` against its upstream. |

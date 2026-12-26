@@ -118,6 +118,7 @@ test('the preview shows one example per-model window, and one at 100% only for t
   const now = new Date(2026, 10, 1, 12, 0).getTime();
   const shown = (part) => plain(previewer(samplePayload(now), { nowMs: now })(['--show', part, '--no-bars', '--no-reset']));
   assert.equal(shown('models'), '7d Fable 58%');
+  assert.equal(shown('models-short'), 'F: 58%');
   assert.equal(shown('limit'), 'limit reached: 7d Sonnet');
 });
 

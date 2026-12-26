@@ -162,6 +162,7 @@ const partRegistry = {
   env: { description: 'CLAUDE.md files, rules, MCP servers and hooks loaded', build: envPart },
   plan: { description: 'subscription plan and signed-in user', build: planPart },
   models: { description: 'per-model weekly usage, such as Fable, which Claude Code fetches every 5 minutes', build: modelsPart },
+  'models-short': { description: 'the models part in short, with no bar, such as F: 97% → 16:00', build: modelsShortPart },
   limit: { description: 'a notice naming each exhausted window and its reset', build: limitPart },
   ram: { description: 'system memory in use: percentage, bar and amount', build: ramPart },
   text: { description: 'fixed text, with --text', build: textPart },
@@ -1220,6 +1221,15 @@ function modelWindows({ data, nowMs, modelUsage }: PartContext): ModelWindow[] {
   return saved ? scopedWindows(saved.model_scoped, nowMs).map((w) => ({ ...w, fetchedAt: saved.fetchedAt })) : [];
 }
 
+// The start of `name` that no other name shares: F for Fable, or Op and Oa
+// for Opus and Oauth Apps.
+function shortName(name: string, names: readonly string[]): string {
+  const letters = [...name];
+  const others = names.filter((other) => other !== name).map((other) => other.toLowerCase());
+  const length = letters.findIndex((letter, i) => letter.trim() && !others.some((other) => other.startsWith(letters.slice(0, i + 1).join('').toLowerCase())));
+  return length < 0 ? name : letters.slice(0, length + 1).join('');
+}
+
 // The models part: each per-model window as 7d shows the week, with the
 // model's name after the 7d label. The name stays with --no-labels, since
 // without it two windows read alike.
@@ -1227,6 +1237,18 @@ function modelsPart(input: PartContext): string {
   const { config, theme } = input;
   return modelWindows(input)
     .map(({ name, limit, fetchedAt }) => usageSegment('7d', `${labelOf(config, '7d')}${name} `, limit, WINDOWS['7d'], input, fetchedAt))
+    .join(separatorOf(config, theme));
+}
+
+// The models-short part: the same windows, each as its model's short name and
+// the figures, with no bar: F: 97% → 16:00.
+function modelsShortPart(input: PartContext): string {
+  const { config, theme } = input;
+  const windows = modelWindows(input);
+  const names = windows.map(({ name }) => name);
+  const barless = { ...input, config: { ...config, bars: false } };
+  return windows
+    .map(({ name, limit, fetchedAt }) => usageSegment('7d', `${shortName(name, names)}: `, limit, WINDOWS['7d'], barless, fetchedAt))
     .join(separatorOf(config, theme));
 }
 
@@ -2558,10 +2580,10 @@ function readModelUsage(): ModelUsage | undefined {
   return finite(fetchedAt) !== undefined && Array.isArray(model_scoped) ? { fetchedAt: fetchedAt as number, model_scoped } : undefined;
 }
 
-// Whether a row shows the models part, and the payload is a subscriber's with
+// Whether a row shows the models or models-short part, and the payload is a subscriber's with
 // no per-model windows of its own.
 const wantsModelUsage = (data: StatusData, config: Overrides, nowMs: number): boolean =>
-  !!config.rows?.some((row) => row.includes('models')) && isSubscriber(data) && !sendsModelWindows(data, nowMs);
+  !!config.rows?.some((row) => row.includes('models') || row.includes('models-short')) && isSubscriber(data) && !sendsModelWindows(data, nowMs);
 
 // Claims the next refresh, for one render of all that run at once: true when
 // one is due, which it then records as started. A time ahead of the clock,
