@@ -13,6 +13,9 @@ const { Readable } = require('node:stream');
 const { runWizard, offerStar, streamIo, EndOfAnswers, Interrupted, loadPayload, samplePayload, previewer, tokenPreviewer } = require('../dist/wizard.js');
 const { DEFAULT_ROWS, PARTS } = require('../dist/statusline.js');
 
+// The rows setup's defaults write: the status line's own, with models after 7d.
+const SHOWN = ['--show', 'ctx,5h,7d,models', '--show', 'time,duration,repo,branch,model,effort'];
+
 const { plain, tempDir } = require('./helpers');
 
 // An io that answers each question with the next scripted answer, then with
@@ -49,9 +52,10 @@ test('the defaults path completes in one confirmation, after a preview of the de
   for (const yes of ['y', '', 'Yes', ' Y ']) {
     const io = scripted([yes]);
     const { preview, calls } = fakePreview();
-    assert.deepEqual(await runWizard(io, { preview }), { statusLine: ['--bar-style', 'dots'], tokenLine: ['--bar-style', 'dots'] }, JSON.stringify(yes));
+    assert.deepEqual(await runWizard(io, { preview }), { statusLine: [...SHOWN, '--bar-style', 'dots'], tokenLine: ['--bar-style', 'dots'] }, JSON.stringify(yes));
     assert.equal(io.questions.length, 1);
-    assert.deepEqual(calls, ['--bar-style dots'], 'the defaults draw the bars in dots');
+    assert.deepEqual(calls, [`${SHOWN.join(' ')} --bar-style dots`], 'the defaults show models and draw the bars in dots');
+    assert.match(io.output, /For models, such as Fable, Claude Code asks Anthropic/, 'a yes comes after the note on the network request');
     assert.ok(io.output.indexOf('<>') < io.output.indexOf(io.questions[0]), 'the preview comes before the question');
     assert.match(io.output, /Token line, when each turn ends/);
   }
@@ -65,10 +69,10 @@ test('the customise path covers rows, parts, bar style, segments, theme, labels 
     statusLine: ['--show', 'ctx,7d', '--show', 'model', '--show', 'time,cost', '--segments', '10', '--theme', 'pastel', '--no-labels'],
     tokenLine: null,
   });
-  const defaultRows = DEFAULT_ROWS.map((r) => r.join(','));
+  const defaultRows = [SHOWN[1], SHOWN[3]];
   assert.deepEqual(calls, [
     // the defaults, in the dots bar style
-    '--bar-style dots',
+    `${SHOWN.join(' ')} --bar-style dots`,
     // three rows, the third with a set of parts no row before it shows
     `--show ${defaultRows[0]} --show ${defaultRows[1]} --show cost,lines,git,todos --bar-style dots`,
     `--show ctx,7d --show ${defaultRows[1]} --show cost,lines,git,todos --bar-style dots`,
@@ -110,10 +114,17 @@ test("the token line's sample run shows each part, and follows its switches", ()
   assert.equal(preview(['--show', 'ctx', '--window', '1m']), 'ctx 9% ░░░░░ 86.0k');
 });
 
+test('the preview shows one example per-model window, and one at 100% only for the limit part', () => {
+  const now = new Date(2026, 10, 1, 12, 0).getTime();
+  const shown = (part) => plain(previewer(samplePayload(now), { nowMs: now })(['--show', part, '--no-bars', '--no-reset']));
+  assert.equal(shown('models'), '7d Fable 58%');
+  assert.equal(shown('limit'), 'limit reached: 7d Sonnet');
+});
+
 test('customising with Enter at every question keeps the defaults: the dots bar style, and so no cells question', async () => {
   const io = scripted(['n', '', '', '', '', '', '', '', '', '']);
   const { preview } = fakePreview();
-  assert.deepEqual(await runWizard(io, { preview }), { statusLine: ['--bar-style', 'dots'], tokenLine: ['--bar-style', 'dots'] });
+  assert.deepEqual(await runWizard(io, { preview }), { statusLine: [...SHOWN, '--bar-style', 'dots'], tokenLine: ['--bar-style', 'dots'] });
   assert.equal(io.questions.length, 10, 'two default rows: one question for each');
   assert.ok(!io.questions.some((q) => /Cells per classic bar/.test(q)), 'no classic bar, so no cells question');
 });
@@ -139,24 +150,24 @@ const enterAtStatusLineSetUp = ['change', ...enterAtStatusLine.slice(1)];
 test('a yes to the token line asks for its parts: Enter writes no --show, and any other answer writes it', async () => {
   const { preview } = fakePreview();
   const enter = scripted([...enterAtStatusLine, 'y', '', 'y']);
-  assert.deepEqual(await runWizard(enter, { preview }), { statusLine: [], tokenLine: [] });
+  assert.deepEqual(await runWizard(enter, { preview }), { statusLine: SHOWN, tokenLine: [] });
   const asked = enter.questions.at(-2);
   assert.match(asked, /Token line parts/);
   assert.match(asked, /req,out,ctx/, 'the shorter list is offered');
   assert.match(asked, /\[time,req,out,cache,ctx\] $/, 'all five parts in brackets');
 
   const fewer = scripted([...enterAtStatusLine, 'y', 'req,out,ctx', 'y']);
-  assert.deepEqual(await runWizard(fewer, { preview }), { statusLine: [], tokenLine: ['--show', 'req,out,ctx'] });
+  assert.deepEqual(await runWizard(fewer, { preview }), { statusLine: SHOWN, tokenLine: ['--show', 'req,out,ctx'] });
   const spaced = scripted([...enterAtStatusLine, 'y', 'ctx, time ctx', 'y']);
-  assert.deepEqual(await runWizard(spaced, { preview }), { statusLine: [], tokenLine: ['--show', 'ctx,time'] });
+  assert.deepEqual(await runWizard(spaced, { preview }), { statusLine: SHOWN, tokenLine: ['--show', 'ctx,time'] });
   const reordered = scripted([...enterAtStatusLine, 'y', 'ctx,time,req,out,cache', 'y']);
-  assert.deepEqual(await runWizard(reordered, { preview }), { statusLine: [], tokenLine: ['--show', 'ctx,time,req,out,cache'] });
+  assert.deepEqual(await runWizard(reordered, { preview }), { statusLine: SHOWN, tokenLine: ['--show', 'ctx,time,req,out,cache'] });
 });
 
 test('an unknown token line part is asked again, and the message names it', async () => {
   const io = scripted([...enterAtStatusLine, 'y', 'req,bogus', ',', 'out', 'y']);
   const { preview } = fakePreview();
-  assert.deepEqual(await runWizard(io, { preview }), { statusLine: [], tokenLine: ['--show', 'out'] });
+  assert.deepEqual(await runWizard(io, { preview }), { statusLine: SHOWN, tokenLine: ['--show', 'out'] });
   assert.match(io.output, /Unknown part: bogus\. The token line parts are time, req, out, cache, ctx\./);
   assert.match(io.output, /Name at least one part/);
   assert.equal(io.questions.filter((q) => /Token line parts/.test(q)).length, 3);
@@ -165,7 +176,7 @@ test('an unknown token line part is asked again, and the message names it', asyn
 test('a no to the token line asks nothing about its parts', async () => {
   const io = scripted([...enterAtStatusLine, 'n', 'y']);
   const { preview } = fakePreview();
-  assert.deepEqual(await runWizard(io, { preview }), { statusLine: [], tokenLine: null });
+  assert.deepEqual(await runWizard(io, { preview }), { statusLine: SHOWN, tokenLine: null });
   assert.ok(!io.questions.some((q) => /Token line parts/.test(q)));
   assert.ok(!io.questions.some((q) => /Context window/.test(q)));
 });
@@ -173,7 +184,7 @@ test('a no to the token line asks nothing about its parts', async () => {
 test('a yes to the token line asks no context window question, and writes no --window', async () => {
   const { preview } = fakePreview();
   const io = scripted([...enterAtStatusLine, 'y', '', 'y']);
-  assert.deepEqual(await runWizard(io, { preview }), { statusLine: [], tokenLine: [] });
+  assert.deepEqual(await runWizard(io, { preview }), { statusLine: SHOWN, tokenLine: [] });
   assert.ok(!io.questions.some((q) => /Context window/i.test(q)));
   assert.doesNotMatch(io.output, /context window/i, 'nor the note that came before it');
   assert.match(io.questions.at(-1), /Write these choices/, 'the parts are the last token line question');
@@ -248,7 +259,7 @@ const enterAtStatusLineChoices = [pick('No'), enter, enter, enter, classicStyle,
 test('as a choice, the token line asks no context window question, and configure keeps a --window set up', async () => {
   const { preview } = fakePreview();
   const io = choosing([...enterAtStatusLineChoices, enter, enter, enter]);
-  assert.deepEqual(await runWizard(io, { preview }), { statusLine: [], tokenLine: [] });
+  assert.deepEqual(await runWizard(io, { preview }), { statusLine: SHOWN, tokenLine: [] });
   assert.ok(!io.questions.some((q) => /Context window/i.test(q.message)));
   const installed = { statusLine: [], tokenLine: ['--window', 'huge', '--show', 'req,ctx'] };
   const kept = choosing([pick('Change them'), ...enterAtStatusLineChoices.slice(1), enter, enter, enter]);
@@ -280,13 +291,13 @@ test('with lines set up, start over asks as a first setup does, from the default
   const installed = { statusLine: ['--theme', 'mono', '--segments', '10'], tokenLine: ['--show', 'out'] };
   const { preview, calls } = fakePreview();
   const over = scripted(['over', 'y']);
-  assert.deepEqual(await runWizard(over, { preview, installed }), { statusLine: ['--bar-style', 'dots'], tokenLine: ['--bar-style', 'dots'] });
+  assert.deepEqual(await runWizard(over, { preview, installed }), { statusLine: [...SHOWN, '--bar-style', 'dots'], tokenLine: ['--bar-style', 'dots'] });
   assert.match(over.questions[0], /keep, change or over/);
   assert.match(over.questions[1], /Use the defaults/);
-  assert.equal(calls.at(-1), '--bar-style dots', 'the last preview is the defaults');
+  assert.equal(calls.at(-1), `${SHOWN.join(' ')} --bar-style dots`, 'the last preview is the defaults');
   // No to the defaults: each question then offers the default, not the value set up.
   const fresh = scripted(['o', 'n', '', '', '', '', '', '', '', '', '', 'y']);
-  assert.deepEqual(await runWizard(fresh, { preview, installed }), { statusLine: ['--bar-style', 'dots'], tokenLine: ['--bar-style', 'dots'] });
+  assert.deepEqual(await runWizard(fresh, { preview, installed }), { statusLine: [...SHOWN, '--bar-style', 'dots'], tokenLine: ['--bar-style', 'dots'] });
   assert.ok(fresh.questions.some((q) => /Bar style: .*\[dots\] $/.test(q)), 'the bar style question offers dots');
   assert.ok(fresh.questions.some((q) => /Theme: .*\[default\] $/.test(q)), 'the theme question offers the default');
 
@@ -304,13 +315,13 @@ test('as a choice with lines set up, the start over option previews the defaults
   assert.deepEqual(await runWizard(choosing([look]), { preview, installed }), {});
   assert.deepEqual(first.options.map((o) => o.label), ['Keep them as they are', 'Change them', 'Start over from the defaults']);
   assert.match(first.preview('keep'), /<--theme mono>/);
-  assert.match(first.preview('over'), /<--bar-style dots>/);
+  assert.match(first.preview('over'), /<--show ctx,5h,7d,models --show [^ ]+ --bar-style dots>/);
   assert.match(first.preview('over'), /with the defaults/);
 
   const asked = [];
   const record = (answer) => (q) => (asked.push(q), answer(q));
   const io = choosing([pick('Start over from the defaults'), pick('No'), ...Array.from({ length: 10 }, () => record(enter))]);
-  assert.deepEqual(await runWizard(io, { preview, installed }), { statusLine: ['--bar-style', 'dots'], tokenLine: ['--bar-style', 'dots'] });
+  assert.deepEqual(await runWizard(io, { preview, installed }), { statusLine: [...SHOWN, '--bar-style', 'dots'], tokenLine: ['--bar-style', 'dots'] });
   const style = asked.find((q) => q.message === 'Bar style?');
   assert.deepEqual(
     asked.filter((q) => q.moving).map((q) => q.message),
@@ -318,18 +329,18 @@ test('as a choice with lines set up, the start over option previews the defaults
   );
   assert.equal(moving.length, 0, 'no moving preview before the bar style question shows one');
   style.preview('steps', ['steps', 'rising', 'steps', 'steps']);
-  assert.deepEqual(moving, ['--bar-style steps,5h=rising']);
+  assert.deepEqual(moving, [`${SHOWN.join(' ')} --bar-style steps,5h=rising`]);
 });
 
 test('typed, the bar style and the cells take a per-bar list, ask again for a wrong one, and the token line takes the ctx style', async () => {
   const { preview } = fakePreview();
   const mixed = scripted(['n', '', '', '', 'steps,ctx=rising', '', '', '', '', 'y']);
-  assert.deepEqual(await runWizard(mixed, { preview }), { statusLine: ['--bar-style', 'steps,ctx=rising'], tokenLine: ['--bar-style', 'rising'] });
+  assert.deepEqual(await runWizard(mixed, { preview }), { statusLine: [...SHOWN, '--bar-style', 'steps,ctx=rising'], tokenLine: ['--bar-style', 'rising'] });
   assert.ok(!mixed.questions.some((q) => /Cells/.test(q)), 'no classic bar, so no cells question');
 
   const cells = scripted(['n', '', '', '', 'ctx=wavy', 'cpu=steps', 'classic,ctx=steps', '10,5h=5', '', '', '', '', 'y']);
   assert.deepEqual(await runWizard(cells, { preview }), {
-    statusLine: ['--bar-style', 'classic,ctx=steps', '--segments', '10,5h=5'],
+    statusLine: [...SHOWN, '--bar-style', 'classic,ctx=steps', '--segments', '10,5h=5'],
     tokenLine: ['--bar-style', 'steps'],
   });
   assert.match(cells.output, /Unknown bar style: ctx=wavy\./);
@@ -351,7 +362,7 @@ test('as a choice, the bar style has a place for each bar, and the cells questio
   const cells = (q) => (asked.push(q), { all: q.options.find((o) => o.value === '10').value, each: [] });
   const io = choosing([pick('No'), enter, enter, enter, style, cells, enter, enter, enter, enter, enter]);
   assert.deepEqual(await runWizard(io, { preview }), {
-    statusLine: ['--bar-style', 'steps,ctx=classic', '--segments', '10'],
+    statusLine: [...SHOWN, '--bar-style', 'steps,ctx=classic', '--segments', '10'],
     tokenLine: [],
   });
   assert.deepEqual(asked[0].targets, ['ctx', '5h', '7d', 'ram']);
@@ -406,7 +417,7 @@ test('setup, or configure with no bar set up, starts from the factory defaults',
   for (const installed of [undefined, {}]) {
     const io = scripted(['y']);
     const { preview } = fakePreview();
-    assert.deepEqual(await runWizard(io, { preview, installed }), { statusLine: ['--bar-style', 'dots'], tokenLine: ['--bar-style', 'dots'] });
+    assert.deepEqual(await runWizard(io, { preview, installed }), { statusLine: [...SHOWN, '--bar-style', 'dots'], tokenLine: ['--bar-style', 'dots'] });
     assert.match(io.questions[0], /Use the defaults/);
   }
 });
@@ -577,15 +588,15 @@ test('on a terminal, each preview after an answer moves up over the last one and
   assert.equal(calls.length, 8);
   // A no to the defaults clears the first preview with the question under
   // it: the blank line before the heading, the heading and the blank line
-  // after it, the two rows (the fake preview draws one line, so the second
-  // is empty), a blank line, the token line's heading and the blank line
-  // after it, and its sample of 81 characters, which takes two rows; then
-  // the CONFIRM pill and its blank line, and the question and its answer:
-  // thirteen rows. The STATUS LINE pill takes their place, and the first
+  // after it, the two rows (the fake preview draws one line of 90
+  // characters, which takes both), and an empty one, a blank line, the token line's heading and the blank line
+  // after it, and its sample of 81 characters, which takes two rows; the
+  // note on the models part, two rows; then the CONFIRM pill and its blank
+  // line, and the question and its answer: sixteen rows. The STATUS LINE pill takes their place, and the first
   // preview after it starts fresh.
   const rewinds = [...output.text.matchAll(REWIND)];
   assert.equal(rewinds.length, 7, JSON.stringify(output.text));
-  assert.equal(rewinds[0][0], rewind(13));
+  assert.equal(rewinds[0][0], rewind(16));
   assert.ok(rewinds[0].index < output.text.indexOf('STATUS LINE'));
   assert.ok(output.text.indexOf('STATUS LINE') < rewinds[1].index);
   // The next replaces the first preview of the status line's own steps,
@@ -599,10 +610,10 @@ test('on a terminal, each preview after an answer moves up over the last one and
 test('on a narrow terminal, the rewind counts the rows that long lines wrap to', async () => {
   const output = fakeOutput(true, 20);
   await runOn(output, oneRow);
-  // As on a wide terminal, but the row of 37 characters, the defaults' dots
-  // style with it, takes two rows, and the question and its answer of 49
-  // characters take three: ten rows in all.
-  assert.equal([...output.text.matchAll(REWIND)][1][0], rewind(10));
+  // As on a wide terminal, but the row of 44 characters, the defaults'
+  // models part and dots style with it, takes three rows, and the question
+  // and its answer of 49 characters take three: eleven rows in all.
+  assert.equal([...output.text.matchAll(REWIND)][1][0], rewind(11));
 });
 
 test('with piped output, each preview prints below the last, with no cursor codes', async () => {
@@ -618,7 +629,7 @@ test('a typed < lists the steps answered so far, and a number goes back to that 
   // then < at the token line, back to the theme.
   const io = scripted(['n', '', '', '', 'classic', '', 'mono', 'n', '<', '7', 'pastel', '', '', '', 'y']);
   const choices = await runWizard(io, { preview });
-  assert.deepEqual(choices, { statusLine: ['--theme', 'pastel', '--no-labels'], tokenLine: [] });
+  assert.deepEqual(choices, { statusLine: [...SHOWN, '--theme', 'pastel', '--no-labels'], tokenLine: [] });
   assert.match(plain(io.output), /GO BACK\n {2}1\. Use the defaults +no\n {2}2\. Rows +2\n[\s\S]*7\. Theme +mono\n {2}8\. Labels +no\n {5}Token line +on {3}← you are here\n\n/);
   assert.match(plain(io.questions.at(-6)), /Go back to which step, 1 to 8\? Enter stays at Token line\. $/);
   assert.match(io.questions.at(-4), /Labels in front of the values[\s\S]*\[y\/N\]/, 'the answer given before is the one in brackets');
@@ -627,7 +638,7 @@ test('a typed < lists the steps answered so far, and a number goes back to that 
 test('Enter or < at the list of steps stays at the step, and < at the first step says there is none before it', async () => {
   const { preview } = fakePreview();
   const io = scripted(['<', 'n', '<', '', '<', '<', '', '', '', 'classic', '', '', '', '', '', 'y']);
-  assert.deepEqual(await runWizard(io, { preview }), { statusLine: [], tokenLine: [] });
+  assert.deepEqual(await runWizard(io, { preview }), { statusLine: SHOWN, tokenLine: [] });
   assert.match(plain(io.output), /There is no earlier step\./);
   const asked = io.questions.map(plain);
   assert.match(asked[2], /How many status line rows/);

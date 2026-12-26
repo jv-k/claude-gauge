@@ -19,6 +19,9 @@ const { PARTS } = require('../dist/statusline.js');
 const { PARTS: TOKEN_PARTS } = require('../dist/tokenline.js');
 const { plain, tempDir, configFolder, runCli, ok } = require('./helpers');
 
+// The rows setup's defaults write: the status line's own, with models after 7d.
+const SHOWN = ['--show', 'ctx,5h,7d,models', '--show', 'time,duration,repo,branch,model,effort'];
+
 const KEY = { up: '\x1b[A', down: '\x1b[B', right: '\x1b[C', left: '\x1b[D', enter: '\r', space: ' ', ctrlC: '\x03', esc: '\x1b' };
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -100,7 +103,7 @@ test('setup: the customise path by key presses gives the answers that the same t
   await answer(KEY.down, KEY.enter); // the defaults: No
   await answer(KEY.down, KEY.enter); // rows: from 2 to 3
   await answer(
-    ...[KEY.right, 'd'], // row 1: ctx,5h,7d without 5h
+    ...[KEY.right, 'd', KEY.right, 'd', KEY.left], // row 1: ctx,5h,7d,models without 5h and models
     ...[TAB, KEY.left, 'd', 'd', 'd', 'd', KEY.right, BACKSPACE], // row 2: model alone
     ...[TAB, KEY.right, KEY.right, KEY.right, ...adding(PARTS, ['cost', 'lines', 'git', 'todos'], 'time')], // row 3, from its own set: time added
     KEY.enter,
@@ -131,7 +134,7 @@ test('each answered question ends its line, and a question after the wizard show
   const run = runWizard(io, { preview });
   await answer(KEY.enter);
   await run;
-  assert.equal(out.text, '', 'Ink ends its last frame with a newline of its own, so the io writes none');
+  assert.match(out.text, /^ℹ For models[^\n]*\n$/, 'only the note: Ink ends its last frame with a newline of its own, so the io writes none');
   const star = confirm(io, 'Star it?', true);
   const frame = await answer(KEY.down, KEY.enter);
   assert.equal(await star, false);
@@ -174,19 +177,19 @@ test('the preview redraws as the selection moves, before the answer is accepted'
   await answer(KEY.down, KEY.enter); // customise
   for (let i = 0; i < 4; i++) await answer(KEY.enter); // rows, the parts, the rows' order, bar style (dots: no cells question)
   const theme = await next();
-  assert.match(plain(theme.lastFrame()), /<--bar-style dots>\n[\s\S]*❯ default/);
+  assert.match(plain(theme.lastFrame()), /<--show ctx,5h,7d,models --show [^ ]+\s--bar-style\sdots>\n[\s\S]*❯ default/);
   await press(theme, KEY.down);
-  assert.match(plain(theme.lastFrame()), /<--bar-style dots --theme mono>\n[\s\S]*❯ mono/, 'the preview shows the theme the selection is on');
+  assert.match(plain(theme.lastFrame()), /<--show ctx,5h,7d,models --show [^ ]+\s--bar-style\sdots\s--theme\smono>\n[\s\S]*❯ mono/, 'the preview shows the theme the selection is on');
   await press(theme, KEY.down, KEY.down, KEY.enter);
   const labels = await next();
-  assert.match(plain(labels.lastFrame()), /<--bar-style dots --theme pastel>/, 'the answer stays in the preview');
+  assert.match(plain(labels.lastFrame()), /<--show ctx,5h,7d,models --show [^ ]+\s--bar-style\sdots\s--theme\spastel>/, 'the answer stays in the preview');
   await press(labels, KEY.down);
-  assert.match(plain(labels.lastFrame()), /<--bar-style dots --theme pastel --no-labels>/);
+  assert.match(plain(labels.lastFrame()), /<--show ctx,5h,7d,models --show [^ ]+\s--bar-style\sdots\s--theme\spastel\s--no-labels>/);
   await press(labels, KEY.up, KEY.enter);
   await answer(KEY.enter); // token line
   await answer(KEY.enter); // token line parts
   await answer(KEY.enter); // write
-  assert.deepEqual(await run, { statusLine: ['--bar-style', 'dots', '--theme', 'pastel'], tokenLine: ['--bar-style', 'dots'] });
+  assert.deepEqual(await run, { statusLine: [...SHOWN, '--bar-style', 'dots', '--theme', 'pastel'], tokenLine: ['--bar-style', 'dots'] });
 });
 
 test('a bar style other than classic skips the cells question, and both lines get it', async () => {
@@ -195,9 +198,9 @@ test('a bar style other than classic skips the cells question, and both lines ge
   await answer(KEY.down, KEY.enter); // customise
   for (let i = 0; i < 3; i++) await answer(KEY.enter); // rows, the parts, the rows' order
   const style = await next();
-  assert.match(plain(style.lastFrame()), /INPUT\nBar style\?\n {2}\[All dots\]\n {2}1 {3}ctx dots {3}5h dots {3}7d dots *\n {2}2 {3}time {3}duration[^\n]*\n {2}dots •••\|··: 6 dots\. All sets every bar\.\n/, 'a new setup starts from dots, with the rows as the row editor shows them');
+  assert.match(plain(style.lastFrame()), /INPUT\nBar style\?\n {2}\[All dots\]\n {2}1 {3}ctx dots {3}5h dots {3}7d dots {3}models *\n {2}2 {3}time {3}duration[^\n]*\n {2}dots •••\|··: 6 dots\. All sets every bar\.\n/, 'a new setup starts from dots, with the rows as the row editor shows them');
   await press(style, KEY.up, KEY.up, KEY.up);
-  assert.match(plain(style.lastFrame()), /<--bar-style steps>\n[\s\S]*\[All steps\]/, 'the preview shows the style the selection is on');
+  assert.match(plain(style.lastFrame()), /<[^>]* --bar-style steps>\n[\s\S]*\[All steps\]/, 'the preview shows the style the selection is on');
   await press(style, KEY.enter);
   const theme = await next();
   assert.match(plain(theme.lastFrame()), /Theme\?/, 'no cells question');
@@ -205,7 +208,7 @@ test('a bar style other than classic skips the cells question, and both lines ge
   for (let i = 0; i < 4; i++) await answer(KEY.enter); // labels, token line, token line parts, write
   const typed = await runWizard(scripted(['n', '', '', '', 'steps', '', '', '', '', 'y']), { preview });
   assert.deepEqual(await run, typed);
-  assert.deepEqual(typed, { statusLine: ['--bar-style', 'steps'], tokenLine: ['--bar-style', 'steps'] });
+  assert.deepEqual(typed, { statusLine: [...SHOWN, '--bar-style', 'steps'], tokenLine: ['--bar-style', 'steps'] });
 });
 
 test('left and right move between the bars, and up and down change the style: a choice at All sets every bar, and one at a bar sets that bar', async () => {
@@ -215,11 +218,11 @@ test('left and right move between the bars, and up and down change the style: a 
   for (let i = 0; i < 3; i++) await answer(KEY.enter); // rows, the parts, the rows' order
   const style = await next();
   await press(style, KEY.up, KEY.up, KEY.up); // All: from dots up to steps
-  assert.match(plain(style.lastFrame()), /\[All steps\]\n {2}1 {3}ctx steps {3}5h steps {3}7d steps *\n/);
+  assert.match(plain(style.lastFrame()), /\[All steps\]\n {2}1 {3}ctx steps {3}5h steps {3}7d steps {3}models\n/);
   assert.doesNotMatch(plain(style.lastFrame()), /ram/, 'ram is in no row, so it is not a bar to pick');
   await press(style, KEY.right, KEY.up); // ctx: classic
   assert.match(plain(style.lastFrame()), / All steps\n {2}1 {2}\[ctx classic\] {2}5h steps/);
-  assert.match(plain(style.lastFrame()), /<--bar-style steps,ctx=classic>/, 'the preview shows each bar');
+  assert.match(plain(style.lastFrame()), /<[^>]* --bar-style\ssteps,ctx=classic>/, 'the preview shows each bar');
   assert.match(plain(style.lastFrame()), /←→ Tab ⇧Tab pick a bar/);
   await press(style, KEY.left, KEY.left, KEY.down); // All, then round to 7d, the last bar a row shows: rising
   assert.match(plain(style.lastFrame()), /\[7d rising\]/);
@@ -232,13 +235,13 @@ test('left and right move between the bars, and up and down change the style: a 
   const cells = await next();
   // Any frame: with CI set, Ink draws no frame after the question unmounts.
   assert.ok(style.frames.some((f) => /INPUT\nBar style\? steps,ctx=classic,7d=rising/.test(plain(f))), 'the answer as a list');
-  assert.match(plain(cells.lastFrame()), /Cells per classic bar\?\n {2}1 {2}\[ctx 5\] {2}5h {3}7d *\n[^\n]*\n {2}5 cells in each classic bar\.\n/, 'one classic bar: that bar alone, where its part is, with no All');
+  assert.match(plain(cells.lastFrame()), /Cells per classic bar\?\n {2}1 {2}\[ctx 5\] {2}5h {3}7d {3}models *\n[^\n]*\n {2}5 cells in each classic bar\.\n/, 'one classic bar: that bar alone, where its part is, with no All');
   assert.doesNotMatch(plain(cells.lastFrame()), /←→ Tab ⇧Tab pick a bar/);
   await press(cells, KEY.down, KEY.enter);
   for (let i = 0; i < 5; i++) await answer(KEY.enter); // theme, labels, token line, token line parts, write
   const typed = await runWizard(scripted(['n', '', '', '', 'steps,ctx=classic,7d=rising', '10', '', '', '', '', 'y']), { preview });
   assert.deepEqual(await run, typed);
-  assert.deepEqual(typed, { statusLine: ['--bar-style', 'steps,ctx=classic,7d=rising', '--segments', '10'], tokenLine: [] });
+  assert.deepEqual(typed, { statusLine: [...SHOWN, '--bar-style', 'steps,ctx=classic,7d=rising', '--segments', '10'], tokenLine: [] });
 });
 
 test('with animate set, a question whose preview moves redraws it with the clock, with no key pressed, and another does not', async () => {
@@ -312,7 +315,7 @@ test('a row with no parts is not accepted, and says why', async () => {
   await answer(KEY.down, KEY.enter);
   await answer(KEY.up, KEY.enter); // one row
   const row = await next();
-  await press(row, 'd', BACKSPACE, 'd', KEY.enter); // ctx, 5h and 7d removed
+  await press(row, 'd', BACKSPACE, 'd', 'd', KEY.enter); // ctx, 5h, 7d and models removed
   assert.match(plain(row.lastFrame()), /\[\+\] *\n[\s\S]*Add a part: ↑ or ↓ on \+\./);
   await press(row, KEY.down, KEY.enter); // ctx, the first part
   for (let i = 0; i < 6; i++) await answer(KEY.enter); // bar style, theme, labels, token line, token line parts, write
@@ -334,6 +337,7 @@ test('the rows editor: Tab changes row, Shift moves a part along its row or to a
   await answer(KEY.enter); // rows: 2
   const rows = await next();
   const frame = () => plain(rows.lastFrame());
+  await press(rows, KEY.right, KEY.right, KEY.right, 'd', KEY.left, KEY.left, KEY.left); // models out of row 1, and back to ctx
   assert.match(frame(), /The parts of each row\n {2}1 {2}\[ctx\] {2}5h {3}7d {3}\+ *\n {2}2 {3}time {3}duration/);
   await press(rows, SHIFT.right);
   assert.match(frame(), /<--show 5h,ctx,7d --show [^>]*>/, 'Shift+→ moves the part, and the preview shows it');
@@ -396,7 +400,7 @@ test('Esc lists the steps so far, the one before first, and the step picked is a
   assert.match(list, /Enter accept · Esc back/);
   const steps = await next();
   const frame = plain(steps.lastFrame());
-  assert.match(frame, /Go back to which step\?\nThe answers after it stay as they are\.\n {2}Use the defaults +no\n {2}Rows +2\n {2}Parts +ctx, 5h, 7d \| time, /);
+  assert.match(frame, /Go back to which step\?\nThe answers after it stay as they are\.\n {2}Use the defaults +no\n {2}Rows +2\n {2}Parts +ctx, 5h, 7d, models \| time, /);
   assert.match(frame, /Theme +mono\n❯ Labels +no\n {2}Token line +on {3}← you are here\n/, 'the step the user is at, last');
   await press(steps, KEY.up, KEY.enter); // the theme
   const theme = await next();
@@ -406,7 +410,7 @@ test('Esc lists the steps so far, the one before first, and the step picked is a
   assert.match(plain(labels.lastFrame()), /❯ No/, 'the labels answered before stay');
   await press(labels, KEY.enter);
   for (let i = 0; i < 3; i++) await answer(KEY.enter); // token line, token line parts, write
-  assert.deepEqual(await run, { statusLine: ['--bar-style', 'dots', '--theme', 'pastel', '--no-labels'], tokenLine: ['--bar-style', 'dots'] });
+  assert.deepEqual(await run, { statusLine: [...SHOWN, '--bar-style', 'dots', '--theme', 'pastel', '--no-labels'], tokenLine: ['--bar-style', 'dots'] });
 });
 
 test('Esc at the list of steps, or the step marked as where the user is, asks the same step again', async () => {
@@ -423,7 +427,7 @@ test('Esc at the list of steps, or the step marked as where the user is, asks th
   assert.match(plain(again.lastFrame()), /How many status line rows\?/);
   await press(again, KEY.enter);
   for (let i = 0; i < 8; i++) await answer(KEY.enter);
-  assert.deepEqual(await run, { statusLine: ['--bar-style', 'dots'], tokenLine: ['--bar-style', 'dots'] });
+  assert.deepEqual(await run, { statusLine: [...SHOWN, '--bar-style', 'dots'], tokenLine: ['--bar-style', 'dots'] });
 });
 
 test('the stream Ink draws on writes each frame as one synchronized update, so the keys under a moving preview do not flash', () => {
