@@ -314,6 +314,56 @@ test('models takes the switches 7d takes, and keeps the model name without label
   assert.equal(run(data, ['--show', 'models', '--segments', '10']), '7d Opus 41% ▓▓▓▓░░┃░░░ → 3d');
 });
 
+// The per-model windows Claude Code last fetched, in the form get_usage
+// answers with.
+const iso = (ms) => new Date(ms).toISOString();
+const fable = (fields = {}) => ({ display_name: 'Fable', utilization: 41, utilization_precise: 40.6, resets_at: iso(NOW + 3 * DAY), ...fields });
+const fetched = (list, { data = bothWindows(), ago = 60_000, show = ['--show', 'models'] } = {}) =>
+  plain(render(data, { nowMs: NOW, statusOf: onMain, config: parseArgs(show), modelUsageOf: () => ({ fetchedAt: NOW - ago, model_scoped: list }) }));
+
+test('models shows the per-model windows Claude Code fetched when the payload has none', () => {
+  assert.equal(fetched([fable()]), '7d Fable 41% ▓▓░┃░ → 3d');
+  assert.equal(fetched([fable(), fable({ display_name: 'Opus', utilization: 62 })]), '7d Fable 41% ▓▓░┃░ → 3d │ 7d Opus 62% ▓▓▓┃░ → 3d');
+  assert.equal(fetched([]), '');
+});
+
+test('models shows the age of a figure fetched more than an hour ago, with no pace marker', () => {
+  assert.equal(fetched([fable()], { ago: HOUR }), '7d Fable 41% ▓▓░┃░ → 3d');
+  assert.equal(fetched([fable()], { ago: 3 * HOUR }), '7d Fable 41% ▓▓░░░ → 3d (3h ago)');
+  assert.equal(fetched([fable()], { ago: 3 * HOUR, show: ['--show', 'models', '--no-reset', '--no-bars'] }), '7d Fable 41% (3h ago)');
+});
+
+test('models drops a fetched window that has reset, and an entry it cannot read', () => {
+  assert.equal(fetched([fable({ resets_at: iso(NOW) })]), '');
+  assert.equal(fetched([null, 'Fable', {}, fable({ display_name: ' ' }), fable({ utilization: '41' }), fable({ resets_at: 'soon' })]), '7d Fable 41% ▓▓░░░');
+  assert.equal(fetched([fable({ display_name: '\x1b[2JFable\x07' })]), '7d Fable 41% ▓▓░┃░ → 3d');
+});
+
+test('models takes per-model windows in the payload over the fetched ones, in either form', () => {
+  assert.equal(fetched([fable()], { data: modelWindows() }), '7d Opus 41% ▓▓░┃░ → 3d');
+  const listed = (list) => payload({ seven_day: { used_percentage: 41.2 }, model_scoped: list });
+  assert.equal(fetched([fable()], { data: listed([fable({ utilization: 62 })]) }), '7d Fable 62% ▓▓▓┃░ → 3d');
+  assert.equal(fetched([fable()], { data: listed([{ display_name: 'Fable', used_percentage: 62, resets_at: at(NOW + 3 * DAY) }]) }), '7d Fable 62% ▓▓▓┃░ → 3d');
+  assert.equal(fetched([fable()], { data: listed([]) }), '', 'an empty list says there are none');
+});
+
+test('limit names a fetched window at 100%, at any age, also when utilization_precise reads just under 100', () => {
+  const show = ['--show', 'limit'];
+  const full = fable({ utilization: 100, utilization_precise: 100 });
+  assert.equal(fetched([full], { show }), 'limit reached: 7d Fable → 3d');
+  assert.equal(fetched([full], { show, ago: 30 * HOUR }), 'limit reached: 7d Fable → 3d');
+  // A blocked account can read so.
+  assert.equal(fetched([fable({ utilization: 100, utilization_precise: 99.9 })], { show }), 'limit reached: 7d Fable → 3d');
+});
+
+test('models and limit show no fetched window in a session with no claude.ai window, such as one on an API key', () => {
+  const full = fable({ utilization: 100 });
+  for (const data of [{}, payload(undefined), payload({ spend_limit: { used_percentage: 5 } })]) {
+    assert.equal(fetched([full], { data, show: ['--show', 'models,limit'] }), '');
+  }
+  assert.equal(fetched([full], { data: payload({ five_hour: { used_percentage: 5 } }), show: ['--show', 'models', '--no-bars'] }), '7d Fable 100% → 3d');
+});
+
 test('limit names an exhausted window and its reset, and drops out while none is', () => {
   assert.equal(run(modelWindows(), ['--show', 'limit']), '');
   assert.equal(run(payload(undefined), ['--show', 'limit,model']), 'Opus');

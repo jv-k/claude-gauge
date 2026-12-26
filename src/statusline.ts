@@ -18,7 +18,9 @@
 // transcript has gained since the last render. The env and plan parts read
 // Claude Code's own config files, and the model part reads the provider from
 // the environment. The today and week parts add the cost ledger, which each
-// render keeps in the state folder.
+// render keeps in the state folder. While a row shows the models part, a
+// render also has Claude Code fetch the per-model windows, in the background
+// and at most every five minutes (docs/adr/0011).
 //
 // The parts it can show are in PART_REGISTRY, the switches it takes in
 // SWITCHES and the --theme presets in THEME_REGISTRY, all below. README.md
@@ -31,6 +33,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   execFileSync,
+  spawn,
   spawnSync,
   type ExecFileSyncOptionsWithStringEncoding,
   type SpawnSyncOptionsWithStringEncoding,
@@ -74,6 +77,9 @@ interface PartContext {
   // The first line of output of the command --command names, run the first
   // time a part asks; not yet sanitised.
   commandOutput: () => string;
+  // The per-model windows Claude Code last fetched, read the first time a
+  // part asks.
+  modelUsage: () => ModelUsage | undefined;
   // Set when the rows go out as plain text, such as with --latest, where
   // colour and underline codes are removed.
   plain: boolean;
@@ -155,7 +161,7 @@ const partRegistry = {
   speed: { description: 'output tokens per second of the last response', build: speedPart },
   env: { description: 'CLAUDE.md files, rules, MCP servers and hooks loaded', build: envPart },
   plan: { description: 'subscription plan and signed-in user', build: planPart },
-  models: { description: 'per-model weekly usage, as 7d shows the week', build: modelsPart },
+  models: { description: 'per-model weekly usage, such as Fable, which Claude Code fetches every 5 minutes', build: modelsPart },
   limit: { description: 'a notice naming each exhausted window and its reset', build: limitPart },
   ram: { description: 'system memory in use: percentage, bar and amount', build: ramPart },
   text: { description: 'fixed text, with --text', build: textPart },
@@ -711,8 +717,8 @@ interface StatusData {
       cache_read_input_tokens?: number;
     };
   };
-  // Per-model weekly windows arrive beside the week as seven_day_<model>,
-  // such as seven_day_opus, when Claude Code sends them.
+  // Per-model windows arrive beside the week as seven_day_<model>, such as
+  // seven_day_opus, or in a model_scoped list, when Claude Code sends them.
   rate_limits?: {
     five_hour?: RateLimit;
     seven_day?: RateLimit;
@@ -1133,22 +1139,58 @@ function windowPart(name: '5h' | '7d', input: PartContext): string {
   return usageSegment(name, label, { ...limit, used_percentage: limit.used_percentage }, window, input);
 }
 
-// A reported window's percentage, bar and reset, behind its label.
-function usageSegment(bar: '5h' | '7d', label: string, limit: ReportedLimit, window: UsageWindow, input: PartContext): string {
+// A reported window's percentage, bar and reset, behind its label. A figure
+// fetched more than MODELS_STALE_MS ago shows its age, and no pace marker,
+// since the usage it projects would be too low.
+function usageSegment(bar: '5h' | '7d', label: string, limit: ReportedLimit, window: UsageWindow, input: PartContext, fetchedAt?: number): string {
   const { config, theme, nowMs } = input;
   const pct = Math.round(limit.used_percentage);
   const color = levelColor(theme, pct);
   const reset = config.reset && limit.resets_at ? ` → ${window.resetText(limit.resets_at, config, nowMs)}` : '';
+  const age = fetchedAt === undefined ? 0 : nowMs - fetchedAt;
+  if (age > MODELS_STALE_MS) return barred(bar, `${label}${pct}%`, `${reset} (${formatDuration(age)} ago)`, pct, color, input);
   return barred(bar, `${label}${pct}%`, reset, pct, color, input, paceOf(pct, window, limit.resets_at, config, theme, nowMs));
 }
 
-// The per-model weekly windows Claude Code reports, as seven_day_<model>
-// keys, sorted by key: the model's name and the window. Keys reach the row
-// unsanitised, so a name is letters, digits, underscores, dots and hyphens
-// only, and a key with anything else stays out. Underscores read as spaces:
-// seven_day_opus is Opus, seven_day_oauth_apps is Oauth Apps.
-function modelWindows(data: StatusData): { name: string; limit: ReportedLimit }[] {
-  return Object.entries(data.rate_limits ?? {})
+// A per-model window: the model's name, the window, and, when the figure is
+// not from the payload, when Claude Code fetched it, in ms since the epoch.
+interface ModelWindow {
+  name: string;
+  limit: ReportedLimit;
+  fetchedAt?: number;
+}
+
+// The per-model windows of a model_scoped list, as Claude Code's get_usage
+// answers with one, less those that have reset. It names the model in
+// display_name, and gives the usage as `utilization`, from 0 to 100, and the
+// reset as an ISO time. The payload's own names and epoch seconds are read
+// too, since a list sent to the status line may use them. Anything else in
+// the list stays out.
+function scopedWindows(list: unknown, nowMs: number): ModelWindow[] {
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((entry: unknown) => {
+    if (!isObject(entry)) return [];
+    const name = stringAt(entry, 'display_name')?.trim();
+    // Not utilization_precise, which can read just under 100 when the window
+    // is reached.
+    const used_percentage = finite(entry.used_percentage) ?? finite(entry.utilization);
+    if (!name || used_percentage === undefined) return [];
+    const resets_at = finite(typeof entry.resets_at === 'string' ? Date.parse(entry.resets_at) / 1000 : entry.resets_at);
+    if (resets_at !== undefined && resets_at * 1000 <= nowMs) return [];
+    return [{ name, limit: { used_percentage, resets_at } }];
+  });
+}
+
+// The model_scoped list in a payload, when it has one.
+const sentScoped = (data: StatusData): unknown => (data.rate_limits as JsonObject | undefined)?.model_scoped;
+
+// The per-model windows in the payload: the seven_day_<model> keys, sorted
+// by key, then the model_scoped list. Keys reach the row unsanitised, so a
+// name is letters, digits, underscores, dots and hyphens only, and a key
+// with anything else stays out. Underscores read as spaces: seven_day_opus
+// is Opus, seven_day_oauth_apps is Oauth Apps.
+function sentModelWindows(data: StatusData, nowMs: number): ModelWindow[] {
+  const keyed = Object.entries(data.rate_limits ?? {})
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .flatMap(([key, limit]) => {
       const model = /^seven_day_([a-z0-9][\w.-]*)$/i.exec(key)?.[1];
@@ -1157,15 +1199,34 @@ function modelWindows(data: StatusData): { name: string; limit: ReportedLimit }[
       const name = model.split('_').filter(Boolean).map(capitalised).join(' ');
       return [{ name, limit: { ...limit, used_percentage: used } }];
     });
+  return [...keyed, ...scopedWindows(sentScoped(data), nowMs)];
 }
 
-// The models part: each per-model weekly window as 7d shows the week, with
-// the model's name after the 7d label. The name stays with --no-labels,
-// since without it two windows read alike.
+// Whether the payload itself says what the per-model windows are. An empty
+// model_scoped list says there are none.
+const sendsModelWindows = (data: StatusData, nowMs: number) =>
+  Array.isArray(sentScoped(data)) || sentModelWindows(data, nowMs).length > 0;
+
+// Whether the payload is a claude.ai subscriber's: only theirs has the 5-hour
+// or weekly window, from the first response of a session.
+const isSubscriber = (data: StatusData) => !!(data?.rate_limits?.five_hour || data?.rate_limits?.seven_day);
+
+// The per-model windows to show: the payload's, else those Claude Code last
+// fetched. Those are the subscription's, so a session on an API key, which
+// they do not limit, shows none.
+function modelWindows({ data, nowMs, modelUsage }: PartContext): ModelWindow[] {
+  if (sendsModelWindows(data, nowMs)) return sentModelWindows(data, nowMs);
+  const saved = isSubscriber(data) ? modelUsage() : undefined;
+  return saved ? scopedWindows(saved.model_scoped, nowMs).map((w) => ({ ...w, fetchedAt: saved.fetchedAt })) : [];
+}
+
+// The models part: each per-model window as 7d shows the week, with the
+// model's name after the 7d label. The name stays with --no-labels, since
+// without it two windows read alike.
 function modelsPart(input: PartContext): string {
-  const { data, config, theme } = input;
-  return modelWindows(data)
-    .map(({ name, limit }) => usageSegment('7d', `${labelOf(config, '7d')}${name} `, limit, WINDOWS['7d'], input))
+  const { config, theme } = input;
+  return modelWindows(input)
+    .map(({ name, limit, fetchedAt }) => usageSegment('7d', `${labelOf(config, '7d')}${name} `, limit, WINDOWS['7d'], input, fetchedAt))
     .join(separatorOf(config, theme));
 }
 
@@ -1492,12 +1553,13 @@ function planPart({ theme, setup: setupOf }: PartContext): string {
 // window says nothing. A reset shows as its window's part shows it. The
 // spend part shows none, so a spend reset, when Claude Code sends one, shows
 // as days or a time of day, as the weekly resets do.
-function limitPart({ data, config, theme, nowMs }: PartContext): string {
+function limitPart(input: PartContext): string {
+  const { data, config, theme, nowMs } = input;
   const limits = data.rate_limits ?? {};
   const windows: [string, RateLimit | null | undefined, ResetText][] = [
     ['5h', limits.five_hour, WINDOWS['5h'].resetText],
     ['7d', limits.seven_day, WINDOWS['7d'].resetText],
-    ...modelWindows(data).map(({ name, limit }): [string, RateLimit, ResetText] => [`7d ${name}`, limit, WINDOWS['7d'].resetText]),
+    ...modelWindows(input).map(({ name, limit }): [string, RateLimit, ResetText] => [`7d ${name}`, limit, WINDOWS['7d'].resetText]),
     ['spend', limits.spend_limit, formatDaysOrTime],
   ];
   const reached = windows
@@ -2140,26 +2202,17 @@ function readMemory({
 const COMMAND_TIMEOUT_MS = 500;
 const MAX_COMMAND_OUTPUT = 64 * 1024;
 
-function runCommand(command: string, cwd: string, timeoutMs = COMMAND_TIMEOUT_MS): string {
-  // Outside Windows the shell leads a process group of its own, so that
-  // whatever the command starts can be stopped with it.
+// spawnSync, with whatever the program starts stopped along with it. A
+// timeout kills the program alone, and a job it put in the background, or the
+// real program behind a wrapper script, outlives it. So outside Windows the
+// program leads a process group of its own, and the whole group is stopped
+// after it, finished or not.
+function spawnGrouped(command: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) {
+  const grouped = process.platform !== 'win32';
   // Node 18 and Bun take detached in spawnSync, though Node's types list it
   // for spawn only.
-  const grouped = process.platform !== 'win32';
-  const options: SpawnSyncOptionsWithStringEncoding & { detached: boolean } = {
-    shell: true,
-    detached: grouped,
-    cwd,
-    timeout: timeoutMs,
-    killSignal: 'SIGKILL',
-    maxBuffer: MAX_COMMAND_OUTPUT,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
-    windowsHide: true,
-  };
-  const result = spawnSync(command, options);
-  // The timeout kills the shell alone, and a job it put in the background
-  // outlives it, so stop the whole group, finished or not.
+  const spawned: SpawnSyncOptionsWithStringEncoding & { detached: boolean } = { ...options, detached: grouped };
+  const result = spawnSync(command, args, spawned);
   if (grouped && result.pid) {
     try {
       process.kill(-result.pid, 'SIGKILL');
@@ -2167,6 +2220,20 @@ function runCommand(command: string, cwd: string, timeoutMs = COMMAND_TIMEOUT_MS
       /* the group has exited already */
     }
   }
+  return result;
+}
+
+function runCommand(command: string, cwd: string, timeoutMs = COMMAND_TIMEOUT_MS): string {
+  const result = spawnGrouped(command, [], {
+    shell: true,
+    cwd,
+    timeout: timeoutMs,
+    killSignal: 'SIGKILL',
+    maxBuffer: MAX_COMMAND_OUTPUT,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    windowsHide: true,
+  });
   // Failed, timed out, too much output, or no such folder.
   if (result.error || result.status !== 0) return '';
   // The first line with text left once sanitised, so a line of control codes
@@ -2189,6 +2256,7 @@ interface RenderOptions {
   setupOf?: (cwd: string) => Setup;
   memoryOf?: () => Memory | undefined;
   commandOutputOf?: (command: string, cwd: string) => string;
+  modelUsageOf?: () => ModelUsage | undefined;
   // The terminal's width in columns, when it is known.
   columns?: number;
   // The part to mark, by its row and its place in the row, for the setup
@@ -2289,6 +2357,8 @@ function render(
     setupOf,
     memoryOf = readMemory,
     commandOutputOf = runCommand,
+    // Only the program reads the saved figures, so a preview shows none.
+    modelUsageOf = () => undefined,
     transcript = readTranscriptActivity,
     columns,
     ledger,
@@ -2319,6 +2389,7 @@ function render(
   let setup: Setup | undefined;
   let memory: { reading: Memory | undefined } | undefined;
   let commandOutput: string | undefined;
+  let modelUsage: { reading: ModelUsage | undefined } | undefined;
   const input: PartContext = {
     data: sanitiseAll(data),
     config,
@@ -2343,6 +2414,7 @@ function render(
     memory: () => (memory ??= { reading: memoryOf() }).reading,
     // Nothing runs without a command, and a command runs once per render.
     commandOutput: () => (commandOutput ??= config.command ? commandOutputOf(config.command, cwd) : ''),
+    modelUsage: () => (modelUsage ??= { reading: sanitiseAll(modelUsageOf()) }).reading,
     plain,
   };
 
@@ -2451,6 +2523,144 @@ function loadUsage(nowMs: number): StatusData['rate_limits'] | undefined {
   } catch {
     return undefined;
   }
+}
+
+// The per-model windows. The payload does not hold them (as of Claude Code
+// 2.1.358), but Claude Code gives them to a `get_usage` control request,
+// which calls no model. So while a row shows the models part, a render starts
+// this script again in the background, as --refresh-models, which asks and
+// saves the answer for the next render. Claude Code makes the network
+// request, with its own sign-in: nothing here reads a token (docs/adr/0011).
+
+// What the last answer held: when it came, in ms since the epoch, and its
+// model_scoped list as it was sent, which scopedWindows reads.
+interface ModelUsage {
+  fetchedAt: number;
+  model_scoped: unknown[];
+}
+
+const modelUsageFile = () => stateFile('models.json');
+// Holds when a render last started a refresh, in ms since the epoch.
+const modelsAskedFile = () => stateFile('models.asked');
+
+// How often the figures are fetched, for all sessions together.
+const MODELS_REFRESH_MS = 5 * 60_000;
+
+// A figure older than this shows its age. An account with no per-model
+// window is asked again only after this long.
+const MODELS_STALE_MS = 60 * 60_000;
+
+// How long Claude Code may take to answer. No render waits for it.
+const MODELS_TIMEOUT_MS = 30_000;
+
+function readModelUsage(): ModelUsage | undefined {
+  const { fetchedAt, model_scoped } = readJson(modelUsageFile());
+  return finite(fetchedAt) !== undefined && Array.isArray(model_scoped) ? { fetchedAt: fetchedAt as number, model_scoped } : undefined;
+}
+
+// Whether a row shows the models part, and the payload is a subscriber's with
+// no per-model windows of its own.
+const wantsModelUsage = (data: StatusData, config: Overrides, nowMs: number): boolean =>
+  !!config.rows?.some((row) => row.includes('models')) && isSubscriber(data) && !sendsModelWindows(data, nowMs);
+
+// Claims the next refresh, for one render of all that run at once: true when
+// one is due, which it then records as started. A time ahead of the clock,
+// after the clock was put back, counts as due. So the clock is read here each
+// time: the render's own time is from its start, and a render that started
+// later can have claimed since.
+function claimModelRefresh(): boolean {
+  const file = modelsAskedFile();
+  const saved = readModelUsage();
+  const every = saved && !saved.model_scoped.length ? MODELS_STALE_MS : MODELS_REFRESH_MS;
+  const due = () => {
+    try {
+      const since = Date.now() - Number(fs.readFileSync(file, 'utf8'));
+      return !(since >= 0 && since < every);
+    } catch {
+      return true;
+    }
+  };
+  if (!due()) return false;
+  let claimed = false;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    withLock(file, () => {
+      if (!due()) return;
+      fs.writeFileSync(file, String(Date.now()));
+      claimed = true;
+    });
+  } catch {
+    /* a claim that cannot be recorded would repeat on every render: no refresh */
+  }
+  return claimed;
+}
+
+// Starts the refresh in a process of its own, which outlives this render.
+function startModelRefresh(): void {
+  try {
+    const child = spawn(process.execPath, [__filename, '--refresh-models'], { detached: true, stdio: 'ignore', windowsHide: true });
+    child.on('error', () => {});
+    child.unref();
+  } catch {
+    /* the figures stay as they are */
+  }
+}
+
+// The model_scoped list in what Claude Code printed, or undefined when it
+// gave no usage. Claude Code leaves the list out when there is no per-model
+// window, and may when it could not read one. So with no list, the answer is
+// [] only when `known`, the last answer, holds no window that still runs.
+function modelScopedIn(output: string, known: unknown): unknown[] | undefined {
+  for (const line of output.split(/\r?\n/)) {
+    let record: unknown;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isObject(record) || record.type !== 'control_response') continue;
+    const usage = objectAt(record.response, 'response');
+    if (usage.rate_limits_available !== true || !isObject(usage.rate_limits)) return undefined;
+    const list = usage.rate_limits.model_scoped;
+    if (Array.isArray(list)) return list;
+    return scopedWindows(known, Date.now()).length ? undefined : [];
+  }
+  return undefined;
+}
+
+// --refresh-models: asks Claude Code for the plan's usage and saves the
+// per-model windows. The input holds a control request and no prompt, so no
+// model runs, and a Claude Code that does not know the request answers with
+// an error. It loads no settings, hooks or MCP servers, and saves no session.
+// A failure of any kind keeps the last figures.
+//
+// Claude Code exits at once when it is given --strict-mcp-config on a machine
+// with an administrator's MCP servers, so it is then asked again without it.
+function refreshModels(): void {
+  const request = { type: 'control_request', request_id: 'claude-gauge', request: { subtype: 'get_usage', skip_behaviors: true } };
+  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--setting-sources', '', '--no-session-persistence'];
+  // With -p, Claude Code takes an API key in the environment over the
+  // sign-in, and a key has no plan usage. The session that asked runs on the
+  // subscription.
+  const { ANTHROPIC_API_KEY: _key, ANTHROPIC_AUTH_TOKEN: _token, ...env } = process.env;
+  // CLAUDE_CODE_EXECPATH is the Claude Code that runs the status line, which
+  // may not be on the PATH, as when an editor started it.
+  const ask = (extra: string[]) => spawnGrouped(process.env.CLAUDE_CODE_EXECPATH || 'claude', [...args, ...extra], {
+    env,
+    // Not the session's folder, so nothing of the project's is loaded.
+    cwd: path.dirname(modelUsageFile()),
+    input: `${JSON.stringify(request)}\n`,
+    timeout: MODELS_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
+    maxBuffer: 1024 * 1024,
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'ignore'],
+    windowsHide: true,
+  });
+  let answer = ask(['--strict-mcp-config']);
+  if (!answer.error && answer.status && !answer.stdout.trim()) answer = ask([]);
+  const model_scoped = answer.error ? undefined : modelScopedIn(answer.stdout, readModelUsage()?.model_scoped);
+  if (model_scoped) replaceQuietly(fs, modelUsageFile(), JSON.stringify({ fetchedAt: Date.now(), model_scoped } satisfies ModelUsage));
 }
 
 // The cost ledger file. Each terminal render records its session's cost in
@@ -3790,7 +4000,7 @@ export {
   AGENT_LINGER_MS,
 };
 
-export type { StatusData, Config, Overrides, Part, Bar, PerBar, Theme, TranscriptRecord, Ledger, TranscriptActivity, AgentRun, Todo, McpServer, Setup, Memory };
+export type { StatusData, Config, Overrides, Part, Bar, PerBar, Theme, TranscriptRecord, Ledger, TranscriptActivity, AgentRun, Todo, McpServer, Setup, Memory, ModelUsage };
 
 // Whether this file is the program, not a module another file loaded. Node
 // runs the compiled CommonJS, where require.main names the entry; Bun runs
@@ -3802,7 +4012,10 @@ if (isMain) {
   const argv = process.argv.slice(2);
   const config = parseArgs(argv);
   const nowMs = Date.now();
-  if (argv.includes('--instruct')) {
+  // Not in SWITCHES: a render starts it, and no user does.
+  if (argv[0] === '--refresh-models') {
+    refreshModels();
+  } else if (argv.includes('--instruct')) {
     const text = instruction(argv, { host: process.env.CLAUDE_CODE_ENTRYPOINT, script: ownPath() });
     if (text) process.stdout.write(text);
   } else if (argv.includes('--latest')) {
@@ -3815,7 +4028,7 @@ if (isMain) {
     if (data.workspace && cwd) Object.assign(data.workspace, gitWorkspace(cwd));
     // Plain text: it is pasted into a reply, where colour codes and links
     // show as junk.
-    process.stdout.write(stripOwnCodes(render(data, { config, nowMs, ledger: readLedger(ledgerFile()), plain: true })) + '\n');
+    process.stdout.write(stripOwnCodes(render(data, { config, nowMs, ledger: readLedger(ledgerFile()), modelUsageOf: readModelUsage, plain: true })) + '\n');
     pruneTranscriptStates(transcriptStateDir(), nowMs);
     pruneTranscriptStates(windowStateDir(), nowMs);
   } else {
@@ -3838,7 +4051,8 @@ if (isMain) {
         saveWindow(data);
       }
       const ledger = recordCost(data, { nowMs });
-      process.stdout.write(render(data, { config, nowMs, ledger, columns: columnsOf(process.env.COLUMNS) }) + '\n');
+      process.stdout.write(render(data, { config, nowMs, ledger, modelUsageOf: readModelUsage, columns: columnsOf(process.env.COLUMNS) }) + '\n');
+      if (wantsModelUsage(data, config, nowMs) && claimModelRefresh()) startModelRefresh();
       // After the render, which touches the state files it uses.
       pruneTranscriptStates(transcriptStateDir(), nowMs);
       pruneTranscriptStates(windowStateDir(), nowMs);

@@ -34,6 +34,10 @@ _Avoid_: Segment, block
 The way a bar is drawn: its characters, its width in cells, and how it shows the pace marker. One bar style can draw every bar on both lines, or each bar can have its own. A bar style never changes the labels, percentages, reset times or separators around a bar.
 _Avoid_: Theme (a theme sets colours only), look, skin
 
+**Per-model window**:
+A weekly usage window that counts the use of one model only, such as Fable, beside the weekly window that counts all models.
+_Avoid_: Model limit, scoped window, Fable limit
+
 **Pace marker**:
 The mark in a usage window's bar at the share of the window that has passed, coloured by the usage projected for the end of the window.
 _Avoid_: Now marker, cursor
