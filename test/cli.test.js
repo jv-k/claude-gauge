@@ -24,6 +24,7 @@ const CLAUDE_HUD = "bash -c 'exec node ~/.claude/plugins/cache/claude-hud/claude
 // The switches the defaults give each line: setup --yes, and a yes to the
 // defaults in the questions, write them.
 const DEFAULTS = ['--bar-style', 'dots'];
+const STATUS_DEFAULTS = ['--show', 'ctx,5h,7d,models', '--show', 'time,duration,repo,branch,model,effort', ...DEFAULTS];
 
 test('setup --yes on a fresh config folder installs both bars from a copy of the runtime', () => {
   const dir = configFolder();
@@ -38,7 +39,7 @@ test('setup --yes on a fresh config folder installs both bars from a copy of the
   // which for npx is a cache that npm may prune.
   const settings = settingsOf(dir);
   assert.deepEqual(settings, {
-    statusLine: cmd(commandFor(path.join(runtime, 'statusline.js'), DEFAULTS)),
+    statusLine: cmd(commandFor(path.join(runtime, 'statusline.js'), STATUS_DEFAULTS)),
     hooks: { Stop: [entry(commandFor(path.join(runtime, 'tokenline.js'), DEFAULTS))] },
   });
   assert.ok(!settings.statusLine.command.includes(dist.replace(/\\/g, '/')));
@@ -120,7 +121,7 @@ test('a status line that is not claude-gauge is replaced only with --replace, an
   assert.equal(hudRefused.status, 1);
   assert.match(hudRefused.stderr, /claude-hud/);
   ok(runCli(hud, ['setup', '--yes', '--replace']));
-  assert.match(settingsOf(hud).statusLine.command, /runtime\/statusline\.js --bar-style dots$/);
+  assert.match(settingsOf(hud).statusLine.command, /runtime\/statusline\.js --show ctx,5h,7d,models --show time,duration,repo,branch,model,effort --bar-style dots$/);
   assert.deepEqual(JSON.parse(fs.readFileSync(savedStatusLine(hud), 'utf8')), { statusLine: cmd(CLAUDE_HUD) });
 
   // A command that is not a string still prints as it was written.
@@ -176,12 +177,12 @@ test('configure changes one bar in place and needs claude-gauge set up first', (
     entry('afplay done.aiff'),
     entry(commandFor(path.join(runtime, 'tokenline.js'), ['--window', '1m', '--show', 'req,ctx'])),
   ]);
-  assert.equal(settings.statusLine.command, commandFor(path.join(runtime, 'statusline.js'), DEFAULTS));
+  assert.equal(settings.statusLine.command, commandFor(path.join(runtime, 'statusline.js'), STATUS_DEFAULTS));
 
   ok(runCli(dir, ['configure', '--no-token-line']));
   settings = settingsOf(dir);
   assert.deepEqual(settings.hooks.Stop, [entry('afplay done.aiff')]);
-  assert.equal(settings.statusLine.command, commandFor(path.join(runtime, 'statusline.js'), DEFAULTS));
+  assert.equal(settings.statusLine.command, commandFor(path.join(runtime, 'statusline.js'), STATUS_DEFAULTS));
 });
 
 test('update refreshes the runtime copy', () => {
@@ -278,7 +279,7 @@ test('a git clone in the state folder runs from its own dist/, with no copy', ()
   const cli = path.join(clone, 'dist', 'cli.js');
 
   ok(runCli(dir, ['setup', '--yes'], { cli }));
-  assert.equal(settingsOf(dir).statusLine.command, commandFor(path.join(clone, 'dist', 'statusline.js'), DEFAULTS));
+  assert.equal(settingsOf(dir).statusLine.command, commandFor(path.join(clone, 'dist', 'statusline.js'), STATUS_DEFAULTS));
   assert.ok(!fs.existsSync(runtimeOf(dir)));
   const update = runCli(dir, ['update'], { cli });
   ok(update);
@@ -307,7 +308,7 @@ test('writes go through a symlinked settings.json to its target', (t) => {
   assert.ok(fs.lstatSync(path.join(dir, 'settings.json')).isSymbolicLink(), 'the link is still a link');
   const written = JSON.parse(fs.readFileSync(target, 'utf8'));
   assert.equal(written.model, 'opus');
-  assert.match(written.statusLine.command, /runtime\/statusline\.js --bar-style dots$/);
+  assert.match(written.statusLine.command, /runtime\/statusline\.js --show ctx,5h,7d,models --show time,duration,repo,branch,model,effort --bar-style dots$/);
   assert.equal(backupsIn(dir).length, 1, 'the backup sits beside the link');
   assert.deepEqual(fs.readdirSync(dotfiles).sort(), ['settings.json']);
 });
@@ -564,7 +565,7 @@ test('setup with no switches asks, and one yes installs both bars as --yes does'
   ok(r);
   const runtime = runtimeOf(dir);
   assert.deepEqual(settingsOf(dir), {
-    statusLine: cmd(commandFor(path.join(runtime, 'statusline.js'), DEFAULTS)),
+    statusLine: cmd(commandFor(path.join(runtime, 'statusline.js'), STATUS_DEFAULTS)),
     hooks: { Stop: [entry(commandFor(path.join(runtime, 'tokenline.js'), DEFAULTS))] },
   });
   const out = plain(r.stdout);
@@ -681,7 +682,7 @@ test('the wizard asks before it replaces a status line that is not claude-gauge'
   assert.equal(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'), original);
 
   ok(ask(dir, ['setup'], ['y', 'y']));
-  assert.match(settingsOf(dir).statusLine.command, /statusline\.js --bar-style dots$/);
+  assert.match(settingsOf(dir).statusLine.command, /statusline\.js --show ctx,5h,7d,models --show time,duration,repo,branch,model,effort --bar-style dots$/);
   assert.deepEqual(JSON.parse(fs.readFileSync(savedStatusLine(dir), 'utf8')), { statusLine: mine });
 });
 
@@ -768,7 +769,7 @@ test('with colour on, each command prints a pill header, icons and green values'
   const setup = runCli(dir, ['setup', '--yes'], { env });
   ok(setup);
   assert.ok(setup.stdout.startsWith(`\n${pill('SETUP')}\n`), JSON.stringify(setup.stdout));
-  assert.ok(setup.stdout.includes(`${OK}Status line: ${green(commandFor(script('statusline.js'), DEFAULTS))}\n`), JSON.stringify(setup.stdout));
+  assert.ok(setup.stdout.includes(`${OK}Status line: ${green(commandFor(script('statusline.js'), STATUS_DEFAULTS))}\n`), JSON.stringify(setup.stdout));
   assert.ok(setup.stdout.includes(`${OK}Token line: ${green(commandFor(script('tokenline.js'), DEFAULTS))}\n`), JSON.stringify(setup.stdout));
   assert.ok(setup.stdout.includes(`${INFO}Start a new Claude Code session`), JSON.stringify(setup.stdout));
 
@@ -885,7 +886,7 @@ test('with NO_COLOR, or piped with no force variable, the output has no escape c
       [
         '',
         'SETUP',
-        `✔ Status line: ${commandFor(script('statusline.js'), DEFAULTS)}`,
+        `✔ Status line: ${commandFor(script('statusline.js'), STATUS_DEFAULTS)}`,
         `✔ Token line: ${commandFor(script('tokenline.js'), DEFAULTS)}`,
         'ℹ Start a new Claude Code session to pick up the changes.',
         '',

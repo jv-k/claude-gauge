@@ -295,12 +295,16 @@ const NO_SWITCHES: StatusChoices = {
 };
 
 // The defaults a new setup offers and writes: the same, but in the dots bar
-// style. The status line's own default stays classic, so a line set up
-// before, with no --bar-style, keeps its bars after an update.
+// style, and with the models part after 7d. The status line's own defaults
+// stay as they are, so a line set up before, with no --bar-style or --show,
+// keeps its bars and its parts after an update, and starts no network request
+// that its user was not told about (docs/adr/0011).
 const DEFAULT_BAR_STYLE = 'dots';
-const DEFAULT_CHOICES: StatusChoices = { ...NO_SWITCHES, barStyle: { all: DEFAULT_BAR_STYLE, each: {} } };
-// The switches the defaults give each line, as setup --yes writes them.
-const DEFAULT_SWITCHES: readonly string[] = ['--bar-style', DEFAULT_BAR_STYLE];
+const DEFAULT_CHOICES: StatusChoices = {
+  ...NO_SWITCHES,
+  rows: DEFAULT_ROWS.map((row) => row.flatMap((part): Part[] => (part === '7d' ? ['7d', 'models'] : [part]))),
+  barStyle: { all: DEFAULT_BAR_STYLE, each: {} },
+};
 
 // A per-bar list read with only the values in `values`: any other reads as
 // `fallback`, as the status line reads an unknown name or size.
@@ -346,7 +350,7 @@ interface WizardStart {
 // Whether two lists of parts, or of rows of parts, are the same, in order.
 const same = (a: readonly unknown[], b: readonly unknown[]) => JSON.stringify(a) === JSON.stringify(b);
 
-// The fewest switches that give `choices`: none for the defaults, then the
+// The fewest switches that give `choices`: none for the status line's own defaults, then the
 // switches the wizard does not ask about. A row not chosen yet is left out.
 function switchesFor({ rows, barStyle, segments, theme, labels, others }: StatusChoices): string[] {
   const chosen = rows.filter((row) => row.length);
@@ -358,6 +362,12 @@ function switchesFor({ rows, barStyle, segments, theme, labels, others }: Status
   if (!labels) words.push('--no-labels');
   return [...words, ...others];
 }
+
+// The switches the defaults give each line, as setup --yes writes them.
+const DEFAULT_SWITCHES: Readonly<Record<'statusLine' | 'tokenLine', readonly string[]>> = {
+  statusLine: switchesFor(DEFAULT_CHOICES),
+  tokenLine: ['--bar-style', DEFAULT_BAR_STYLE],
+};
 
 // The status line choices that `switches` give, read as the status line reads
 // them, so the last --bar-style, --segments or --theme wins. A part name or theme the
@@ -612,6 +622,8 @@ const STATUS_STEPS = /^(rows|parts|row \d+|rows order|bar style|cells|theme|labe
 
 // The preview's heading for the factory defaults.
 const WITH_DEFAULTS = 'Status line, with the defaults';
+// What a user must know before a yes to the defaults.
+const MODELS_NOTE = 'For models, such as Fable, Claude Code asks Anthropic for your usage in the background, at most every 5 minutes.';
 
 // The questions, then the switches for each line. A front end with choices
 // shows no preview once they end, so a question after them, such as the star
@@ -899,6 +911,7 @@ async function askAll(io: Screen, { preview, tokenPreview = tokenPreviewer(), in
     run: async () => {
       const defaults = startFrom(undefined);
       io.preview(() => previewOf(defaults.status, { tokenLine: defaults.tokenLine, heading: WITH_DEFAULTS, tokenSwitches: defaults.tokenSwitches }));
+      io.write(s.info(MODELS_NOTE));
       if (await confirmOn(io, 'Use the defaults: both lines, with the parts above?', true)) {
         return { end: { statusLine: switchesFor(defaults.status), tokenLine: withBarStyle(defaults.tokenSwitches, defaults.status.barStyle) } };
       }
@@ -1308,8 +1321,7 @@ function samplePayload(nowMs: number): StatusData {
     rate_limits: {
       five_hour: { used_percentage: 9, resets_at: at(2 * hour) },
       seven_day: { used_percentage: 41, resets_at: at(3 * 24 * hour) },
-      seven_day_opus: { used_percentage: 58, resets_at: at(3 * 24 * hour) },
-      seven_day_sonnet: { used_percentage: 100, resets_at: at(3 * 24 * hour) },
+      seven_day_fable: { used_percentage: 58, resets_at: at(3 * 24 * hour) },
       spend_limit: { used_percentage: 31, used_usd: 62, limit_usd: 200 },
     },
     cost: { total_duration_ms: 72 * 60 * 1000, total_cost_usd: 1.24, total_lines_added: 156, total_lines_removed: 23 },
@@ -1376,6 +1388,9 @@ function withSamplePayload(payload: StatusData, nowMs: number, shown: ReadonlySe
   const sample = samplePayload(nowMs);
   const data = underSample(payload, sample) as StatusData;
   if (shown.has('worktree') && !data.workspace?.git_worktree && !data.worktree?.name) data.workspace = { ...data.workspace, git_worktree: SAMPLE_WORKTREE };
+  // The limit part shows only a window at 100%, and the models part would
+  // show the example too, so it is there only for a row that shows limit.
+  if (shown.has('limit')) data.rate_limits = { seven_day_sonnet: { used_percentage: 100, resets_at: sample.rate_limits?.seven_day?.resets_at }, ...data.rate_limits };
   if (!data.thinking?.enabled) data.thinking = sample.thinking;
   if (!data.fast_mode) data.fast_mode = sample.fast_mode;
   if (!data.output_style?.name || data.output_style.name === 'default') data.output_style = sample.output_style;
@@ -1472,6 +1487,7 @@ function swept(payload: StatusData, nowMs: number): StatusData {
       ...payload.rate_limits,
       five_hour: { used_percentage: pct(24000, 0), resets_at: resetsAt(5 * 3600, 28000, 0.15) },
       seven_day: { used_percentage: pct(36000, 0.3), resets_at: resetsAt(7 * 86400, 44000, 0.6) },
+      ...(payload.rate_limits?.seven_day_fable ? { seven_day_fable: { used_percentage: pct(40000, 0.7), resets_at: resetsAt(7 * 86400, 44000, 0.6) } } : {}),
     },
   };
 }
