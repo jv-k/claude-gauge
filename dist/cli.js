@@ -53,7 +53,7 @@ Switches for setup and configure:
   --token-line <switches>    add the token line, run with these switches ("" for none)
   --no-token-line            leave the token line out
   --replace                  replace a status line that is not claude-gauge's
-  --yes                      setup only: add each line not chosen above, with the defaults (--bar-style dots)
+  --yes                      setup only: add each line not chosen above, with setup's defaults (dots bars, and the models part)
 
 Switches for update:
   --dry-run                  print the commands that update would run, and run nothing
@@ -391,8 +391,8 @@ async function setup(args) {
     const chosen = args.statusLine !== undefined || args.tokenLine !== undefined;
     if (!chosen && !args.yes)
         return interactive('setup', args.replace);
-    const orDefault = (v) => (v === undefined && args.yes ? [...wizard_1.DEFAULT_SWITCHES] : v);
-    apply({ statusLine: orDefault(args.statusLine), tokenLine: orDefault(args.tokenLine) }, args.replace, 'Setup');
+    const orDefault = (v, line) => (v === undefined && args.yes ? [...wizard_1.DEFAULT_SWITCHES[line]] : v);
+    apply({ statusLine: orDefault(args.statusLine, 'statusLine'), tokenLine: orDefault(args.tokenLine, 'tokenLine') }, args.replace, 'Setup');
 }
 async function configure(args) {
     const file = settingsFile();
