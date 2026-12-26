@@ -1,3 +1,9 @@
+## 1.12.0 (2026-12-26)
+- chore: updated package.json, updated CHANGELOG.md, bumped 1.11.0 -> 1.12.0
+- chore(dist): build dist from a86998d [auto]
+- Merge pull request #184 from jv-k/feat/compact-per-model-usage
+- feat(models): add models-short, per-model usage with no bar
+
 ## 1.11.0 (2026-12-26)
 - chore: updated package.json, updated CHANGELOG.md, bumped 1.10.0 -> 1.11.0
 - chore(dist): build dist from 54adef2 [auto]
