@@ -108,6 +108,14 @@ test('a refresh starts at most every 5 minutes, and every hour for an account wi
   assert.equal(claims(-10 * MINUTE, [fable]), true, 'the clock was put back');
 });
 
+test('models-short alone starts a refresh too, and shows the figure', { skip }, async () => {
+  const s = setUp(answer({ model_scoped: [fable] }));
+  const show = ['--show', 'models-short', '--no-reset'];
+  s.run(show, JSON.stringify(subscriber()));
+  await until(() => fs.existsSync(s.models), 'the figures');
+  assert.equal(s.run(show, JSON.stringify(subscriber())), 'F: 97%');
+});
+
 test('renders that run at once start one refresh between them', { skip }, async () => {
   const s = setUp(answer({ model_scoped: [fable] }));
   const codes = await Promise.all(
