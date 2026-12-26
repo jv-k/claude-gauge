@@ -1,3 +1,10 @@
+## 1.11.0 (2026-12-26)
+- chore: updated package.json, updated CHANGELOG.md, bumped 1.10.0 -> 1.11.0
+- chore(dist): build dist from 54adef2 [auto]
+- Merge pull request #183 from jv-k/feat/live-per-model-windows
+- feat(setup): show per-model usage after 7d in the defaults
+- feat(models): show live per-model usage, such as Fable's
+
 ## 1.10.0 (2026-11-21)
 - chore: updated package.json, updated CHANGELOG.md, bumped 1.9.0 -> 1.10.0
 - chore(dist): build dist from d76bbd8 [auto]
